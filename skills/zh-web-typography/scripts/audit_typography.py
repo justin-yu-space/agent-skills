@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""中文网页排版审计。
+"""中文网页排版与版式系统审计。
 
-扫描 HTML / CSS 文件，报告中西文混排、全角标点、标点禁则、断行保护与
-标题视觉居中方面的可自动检出问题。
+扫描 HTML / CSS 文件，报告混排空距、全角标点、标点禁则、断行保护、
+标题视觉居中，以及色彩令牌、间距刻度、字阶数量与文字对比度的
+可自动检出问题。
 
 用法:
     python audit_typography.py <路径> [--json] [--max-samples N]
@@ -45,6 +46,24 @@ RE_STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>",
 RE_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 RE_SPACE_ALL = re.compile(r"text-spacing-trim\s*:\s*space-all", re.IGNORECASE)
 RE_KEEP_ALL = re.compile(r"word-break\s*:\s*keep-all", re.IGNORECASE)
+# 版式系统层的代理指标
+RE_VAR_FUNC = re.compile(r"var\([^)]*\)", re.IGNORECASE)
+RE_COLOR_LITERAL = re.compile(
+    r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\([^)]*\)"
+    r"|\b(?:red|blue|green|black|white|gray|grey|orange|yellow|"
+    r"purple|pink|teal|cyan|magenta|gold|silver)\b",
+    re.IGNORECASE,
+)
+RE_HEX = re.compile(r"^#([0-9a-fA-F]{3,8})$")
+RE_RGB = re.compile(r"^rgba?\s*\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)",
+                    re.IGNORECASE)
+RE_PX = re.compile(r"\d+(?:\.\d+)?px", re.IGNORECASE)
+RE_SPACING_PROP = re.compile(
+    r"^(?:margin|padding|gap|row-gap|column-gap|inset|top|right|bottom|left)"
+    r"(?:-[\w-]+)?$", re.IGNORECASE)
+RE_COLOR_PROP = re.compile(
+    r"^(?:color|background|background-color|border(?:-[\w-]+)?-color|fill|stroke)$",
+    re.IGNORECASE)
 RE_CJK_LATIN = re.compile(rf"[{CJK}][A-Za-z0-9]|[A-Za-z0-9][{CJK}]")
 # 拉丁字母/数字组成的多词连写串（可能为产品名、型号）
 RE_LATIN_RUN = re.compile(
@@ -246,6 +265,118 @@ def resolve_align(el: dict, rules: list):
         if val:
             return val
     return None
+
+
+# ---------------------------------------------------------------------------
+# 版式系统：颜色解析与对比度
+# ---------------------------------------------------------------------------
+
+
+def parse_color(val: str):
+    """只解析确定性的字面色；变量、渐变、具名色一律返回 None。"""
+    v = val.strip().lower()
+    m = RE_HEX.match(v)
+    if m:
+        h = m.group(1)
+        if len(h) in (3, 4):
+            h = "".join(c * 2 for c in h)
+        if len(h) >= 6:
+            return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    m = RE_RGB.match(v)
+    if m:
+        return tuple(max(0, min(255, int(float(x)))) for x in m.groups())
+    return None
+
+
+def luminance(rgb: tuple) -> float:
+    vals = []
+    for c in rgb:
+        s = c / 255.0
+        vals.append(s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+
+def contrast_ratio(a: tuple, b: tuple) -> float:
+    la, lb = luminance(a), luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def check_layout_css(css: str, label: str, rep: Report) -> None:
+    """版式系统代理指标。只报告能确定的问题，不做风格评判。"""
+    rules = parse_rules(css)
+    has_color_tokens = bool(re.search(r"--color-[\w-]+\s*:", css))
+    has_space_tokens = bool(re.search(r"--space-[\w-]+\s*:", css))
+
+    color_hits = []
+    space_hits = []
+    font_sizes = set()
+    pairs = {}
+
+    for sel, prop, val in rules:
+        if ":root" in sel or sel.strip().lower() == "html":
+            continue
+        clean = RE_VAR_FUNC.sub("", val)
+
+        # L1：令牌已定义，组件层仍写字面色
+        if (has_color_tokens and RE_COLOR_PROP.match(prop)
+                and RE_COLOR_LITERAL.search(clean)):
+            color_hits.append(f"{sel} {{ {prop}: {val[:36]} }}")
+
+        # L2：刻度已定义，组件层仍写 px 间距
+        if (has_space_tokens and RE_SPACING_PROP.match(prop)
+                and RE_PX.search(clean)
+                and not re.fullmatch(r"-?0(?:px)?", clean.strip())):
+            space_hits.append(f"{sel} {{ {prop}: {val[:36]} }}")
+
+        # L3：字阶数量（只数，不评价角色）
+        if prop == "font-size":
+            font_sizes.add(re.sub(r"\s+", "", val)[:60])
+
+        # L4：同一规则内可确定的文字/背景组合
+        if prop in ("color", "background", "background-color"):
+            rgb = parse_color(clean.strip()) if not RE_VAR_FUNC.search(val) else None
+            if rgb:
+                key = str(simplify_selector(sel) or sel)
+                pairs.setdefault(key, {"sel": sel})[prop] = rgb
+
+    if color_hits:
+        rep.add(Finding(
+            file=label, line=0, level="INFO", code="L1 色彩令牌",
+            message=f"已定义 --color-* 令牌，仍有 {len(color_hits)} 处字面颜色"
+                    "写在组件规则里；按职责改用 var(--color-*)",
+            sample=" | ".join(color_hits[:2])[:160],
+        ))
+
+    if space_hits:
+        rep.add(Finding(
+            file=label, line=0, level="INFO", code="L2 间距刻度",
+            message=f"已定义 --space-* 刻度，仍有 {len(space_hits)} 处 px 间距"
+                    "散落在组件规则里；改用 var(--space-*)",
+            sample=" | ".join(space_hits[:2])[:160],
+        ))
+
+    if len(font_sizes) > 8:
+        rep.add(Finding(
+            file=label, line=0, level="INFO", code="L3 字阶数量",
+            message=f"样式表中有 {len(font_sizes)} 种不同的 font-size 取值；"
+                    "超过 8 档时，标题/正文/辅助/强调的语气分工容易被稀释",
+            sample=", ".join(sorted(font_sizes)[:4]),
+        ))
+
+    for key, entry in pairs.items():
+        if "color" not in entry or not any(
+                k in entry for k in ("background", "background-color")):
+            continue
+        bg = entry.get("background-color", entry.get("background"))
+        ratio = contrast_ratio(entry["color"], bg)
+        if ratio < 4.5:
+            rep.add(Finding(
+                file=label, line=0, level="WARN", code="L4 文字对比度",
+                message=f"文字与直接背景对比度 {ratio:.2f}:1，低于正文 4.5:1"
+                        "（大字号需 ≥3:1）；变量、继承与渐变组合本脚本无法判定",
+                sample=f"{entry['sel']} → {ratio:.2f}:1",
+            ))
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +599,8 @@ def check_css(css_blob: str, sources: list, rep: Report) -> None:
                     "只能靠人工 nowrap 保护",
         ))
 
+    check_layout_css(low, label, rep)
+
 
 # ---------------------------------------------------------------------------
 # 主流程
@@ -501,7 +634,7 @@ def read_text(path: Path) -> str:
 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(
-        description="中文网页排版审计：混排空距、标点挤压、禁则、断行保护、标题居中")
+        description="中文网页排版与版式系统审计：混排、标点、禁则、断行、标题居中、令牌与对比度")
     ap.add_argument("path", help="待扫描的文件或目录")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--max-samples", type=int, default=6,
@@ -556,7 +689,7 @@ def main(argv: list) -> int:
 def print_report(rep: Report) -> None:
     bar = "=" * 66
     print(bar)
-    print(f"中文排版审计 · 扫描 {rep.files_scanned} 个文件")
+    print(f"中文排版与版式系统审计 · 扫描 {rep.files_scanned} 个文件")
     print(bar)
 
     order = {"FAIL": 0, "WARN": 1, "INFO": 2}
