@@ -1,0 +1,187 @@
+/* ============================================================================
+   zh-web-typography · 中文排版基线
+   ----------------------------------------------------------------------------
+   用法：整份引入，或按需摘取 :root 段 + 所需工具类。
+   本文件不含 reset，不覆写页面既有字号与配色，只补排版校正层。
+   落地前请按 references/05-copy-spec.md 的验收表核对数值。
+   ========================================================================= */
+
+:root {
+  /* --- 字体栈 -------------------------------------------------------------
+     中文字体必须排在 system-ui 之前，否则在中文环境可能命中纯西文系统字体。
+     若自托管字体，替换为自定义 family，并按 01-fonts.md 做 size-adjust 校正。 */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "HarmonyOS Sans SC", "MiSans",
+    "Source Han Sans SC", "Noto Sans SC",
+    "Microsoft YaHei", system-ui, sans-serif;
+
+  --font-serif:
+    "Songti SC", "Source Han Serif SC", "Noto Serif SC",
+    "SimSun", Georgia, serif;
+
+  --font-mono:
+    "SF Mono", "JetBrains Mono", "Cascadia Mono",
+    Consolas, "Courier New", monospace;
+
+  /* --- 字阶（可按项目覆盖） ------------------------------------------------ */
+  --text-xs:   0.75rem;   /* 12px  注释、标签 */
+  --text-sm:   0.875rem;  /* 14px  辅助文本、密集列表 */
+  --text-base: 1.0625rem; /* 17px  中文正文下限 */
+  --text-lg:   1.25rem;
+  --text-xl:   1.75rem;
+  --text-2xl:  2.5rem;
+  --text-3xl:  4rem;
+
+  /* --- 行高 ---------------------------------------------------------------
+     中文无 x-height 起伏，整段接近均匀灰块，节奏靠行高与段距建立。 */
+  --leading-body:    1.75;
+  --leading-dense:   1.5;   /* 列表、后台、仪表盘 */
+  --leading-heading: 1.3;
+  --leading-display: 1.2;   /* 大字号标题 */
+
+  /* --- 行长与间距 --------------------------------------------------------- */
+  --measure:        38em;   /* 单行 30–40 字 */
+  --para-space:     1.2em;  /* 段间距 ≈ 行距的 1.5 倍 */
+  --tracking-body:  0;      /* 中文正文 0 ~ 0.02em */
+
+  /* --- 标题视觉居中补偿量 -------------------------------------------------
+     全角标点主体在左下角，行末标点使居中标题视觉偏左。
+     0.5em 为起点值，须按实际字体字号截图实测调整（见 04-heading-centering.md）。 */
+  --punct-offset: 0.5em;
+}
+
+/* ============================================================================
+   1. 全局排版属性
+   ========================================================================= */
+
+html {
+  /* 汉字与字母/数字之间自动插入约 1/4 字宽空距。
+     默认值为 no-autospace，不写这一行等于没开。 */
+  text-autospace: normal;
+
+  /* 折叠全角标点自带的内边距；trim-start 额外把行首开括号收成半角。
+     切勿使用 space-all——那是关闭挤压。 */
+  text-spacing-trim: trim-start;
+
+  /* 行首禁则：句号、逗号、右括号不入行首。 */
+  line-break: strict;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+  letter-spacing: var(--tracking-body);
+
+  /* 禁止算法伪粗体/伪斜体，避免中文被加粗成糊块。 */
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 正文段落：消除末行孤字。引擎不支持时自动退化，无副作用。 */
+p, li, dd, blockquote > p {
+  text-wrap: pretty;
+  margin-block: 0 var(--para-space);
+  max-width: var(--measure);
+}
+
+/* 标题：拉平多行长度。实现上限约 6 行，请勿用于长段落。 */
+h1, h2, h3 {
+  line-height: var(--leading-heading);
+  text-wrap: balance;
+  margin-block: 0 0.5em;
+}
+
+h1, .display {
+  line-height: var(--leading-display);
+}
+
+/* 密集列表场景：读→找的页面切换，行高降到 1.5。 */
+.dense p, .dense li, .dense td {
+  line-height: var(--leading-dense);
+}
+
+/* ============================================================================
+   2. 降级：text-spacing-trim 缺失时的 OpenType 兜底
+   Firefox 与 Safari 至今未支持该属性，依赖字体自带特性。
+   ========================================================================= */
+
+@supports not (text-spacing-trim: trim-start) {
+  body {
+    /* halt = 半宽标点变体 */
+    font-feature-settings: "halt" 1;
+  }
+
+  h1, h2, h3, .display {
+    /* palt = 比例字距，大字号标题下更紧凑 */
+    font-feature-settings: "palt" 1;
+    letter-spacing: 0;
+  }
+}
+
+/* ============================================================================
+   3. 工具类
+   ========================================================================= */
+
+/* 禁止在内部换行：产品名、型号、数值单位、短词组。
+   内容层保持干净，优于用 &nbsp; 拼接字符串。 */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* 行末全角标点零宽化：不参与行宽计算，使居中标题视觉居中。
+   仅适用于单行标题，多行场景勿用（标点会脱离末行）。 */
+.end-punct {
+  display: inline-block;
+  width: 0;
+  overflow: visible;
+}
+
+/* 整体位移方案：适用于多行标题或不便改动 DOM 的场景。
+   位移量与设定值一比一；注意窄屏下可能触发横向滚动。 */
+.center-punct {
+  transform: translateX(var(--punct-offset));
+}
+
+/* 响应式显式换行：<br class="r-br r-br--s">
+   默认不换行，仅在对应断点生效。 */
+br.r-br { display: none; }
+
+@media (max-width: 768px) {
+  br.r-br--m { display: inline; }
+}
+
+@media (max-width: 480px) {
+  br.r-br--s { display: inline; }
+}
+
+/* 等宽数字：价格、表格、计数器，避免数值变化时宽度跳动。 */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 长 URL / 哈希值溢出兜底。仅作用于指定容器，不要全局启用。 */
+.break-anywhere {
+  overflow-wrap: anywhere;
+}
+
+/* 悬挂标点：让行尾标点溢出到版心外。仅 Safari 支持，作为渐进增强。 */
+@supports (hanging-punctuation: allow-end) {
+  .hanging-punct {
+    hanging-punctuation: allow-end;
+  }
+}
+
+/* ============================================================================
+   4. 深色模式补充
+   ========================================================================= */
+
+@media (prefers-color-scheme: dark) {
+  body {
+    /* 深色背景上浅色中文细笔画会发虚，抗锯齿必须显式开启 */
+    -webkit-font-smoothing: antialiased;
+  }
+}
